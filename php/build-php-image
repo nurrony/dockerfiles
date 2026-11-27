@@ -1,0 +1,356 @@
+#!/usr/bin/env bash
+#
+# Build multi-arch PHP/Apache images and group them in a manifest list.
+# Uses Docker if available, otherwise Podman.
+# Build output goes to one log file per image/arch; the terminal only shows
+# progress and results.
+#
+# Usage:
+#   ./build-php-image [options]
+#
+# Options:
+#   -p, --php VERSION        PHP version            (default: 8.3)
+#   -n, --node VERSION       Node version           (default: 24)
+#   -v, --variant NAME       Image variant: dev|prod (default: dev)
+#   -a, --arch LIST          Comma-separated platforms. Accepts amd64, x86_64,
+#                            x64, arm64, aarch64, or "all"   (default: all)
+#   -r, --repo NAME          Image repository       (default: nmrony/php)
+#   -i, --image-version VER  Value for IMAGE_VERSION build arg
+#                            (default: <php>-apache-<variant>, e.g. 8.3-apache-dev)
+#   -e, --engine NAME        Force container engine: docker|podman
+#                            (default: docker if available, else podman)
+#   -s, --squash             Squash the newly built layers into a single layer
+#   -l, --log-dir DIR        Directory for build logs  (default: ./logs)
+#   -V, --verbose            Also stream build output to the terminal
+#       --no-progress        Disable the live progress indicator (auto-off when
+#                            stdout is not a terminal, e.g. in CI or when piped)
+#       --push               Push per-arch images and the manifest after build
+#   -h, --help               Show this help
+#
+# Examples:
+#   ./build-php-image -p 8.4 -v prod
+#   ./build-php-image -a x86_64
+#   ./build-php-image -p 8.4 -a amd64,aarch64 --push
+#   ./build-php-image -v prod --squash
+#   ./build-php-image -l /tmp/build-logs --verbose
+#   ENGINE=podman ./build-php-image
+#
+# Logs:
+#   <log-dir>/<repo>_<php>-apache-<variant>-<arch>.log   build (+ push) of one arch
+#   <log-dir>/<repo>_<php>-apache-<variant>-manifest.log manifest create/add/push
+#   Logs are overwritten on each run. Follow one live with: tail -f <logfile>
+#
+# Notes:
+#   * Cross-arch builds need QEMU emulation on the host, e.g.
+#       sudo apt install qemu-user-static
+#       docker run --privileged --rm tonistiigi/binfmt --install all   (Docker)
+#   * With Docker, a manifest list can only be assembled from images that live
+#     in a registry, so the manifest step runs only together with --push.
+#     Podman can assemble the manifest locally.
+#   * --squash: Podman squashes the layers added by your Dockerfile (base image
+#     layers are kept). Docker's --squash is experimental, works only with the
+#     legacy builder (BuildKit is switched off automatically) and requires
+#     "experimental": true in the Docker daemon config.
+
+set -euo pipefail
+
+# ---------- defaults ----------
+PHP_VERSION="8.4"
+NODE_VERSION="24"
+IMAGE_VARIANT="dev"
+ARCH_INPUT="all"
+REPO="nmrony/php"
+ENGINE="${ENGINE:-}"
+IMAGE_VERSION=""
+LOG_DIR="./logs"
+VERBOSE=false
+PROGRESS=true
+[[ -t 1 ]] || PROGRESS=false   # no spinner when not on a terminal
+PUSH=false
+SQUASH=false
+
+usage() { awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit "${1:-0}"; }
+
+# ---------- argument parsing ----------
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -p|--php)           PHP_VERSION="$2";   shift 2 ;;
+    -n|--node)          NODE_VERSION="$2";  shift 2 ;;
+    -v|--variant)       IMAGE_VARIANT="$2"; shift 2 ;;
+    -a|--arch)          ARCH_INPUT="$2";    shift 2 ;;
+    -r|--repo)          REPO="$2";          shift 2 ;;
+    -e|--engine)        ENGINE="$2";        shift 2 ;;
+    -i|--image-version) IMAGE_VERSION="$2"; shift 2 ;;
+    -l|--log-dir)       LOG_DIR="$2";       shift 2 ;;
+    -s|--squash)        SQUASH=true;        shift ;;
+    -V|--verbose)       VERBOSE=true;       shift ;;
+    --no-progress)      PROGRESS=false;     shift ;;
+    --push)             PUSH=true;          shift ;;
+    -h|--help)          usage 0 ;;
+    *) echo "Unknown option: $1" >&2; usage 1 ;;
+  esac
+done
+
+# ---------- pick container engine ----------
+if [[ -z "$ENGINE" ]]; then
+  if command -v docker >/dev/null 2>&1; then
+    ENGINE="docker"
+  elif command -v podman >/dev/null 2>&1; then
+    ENGINE="podman"
+  else
+    echo "Neither docker nor podman is installed" >&2; exit 1
+  fi
+fi
+command -v "$ENGINE" >/dev/null 2>&1 || { echo "$ENGINE is not installed" >&2; exit 1; }
+
+# If "docker" is really Podman in disguise (podman-docker shim, symlink, etc.),
+# treat it as Podman so the manifest step uses the right commands.
+if [[ "$ENGINE" == "docker" ]] && docker --version 2>&1 | grep -qi podman; then
+  command -v podman >/dev/null 2>&1 && ENGINE="podman"
+fi
+[[ "$ENGINE" == "docker" || "$ENGINE" == "podman" ]] || { echo "Unsupported engine: $ENGINE" >&2; exit 1; }
+
+# ---------- helpers ----------
+normalize_arch() {
+  case "$(echo "$1" | tr '[:upper:]' '[:lower:]')" in
+    amd64|x86_64|x86-64|x64) echo "amd64" ;;
+    arm64|aarch64)           echo "arm64" ;;
+    *) echo "Unsupported architecture: $1" >&2; return 1 ;;
+  esac
+}
+
+fmt_duration() {
+  local s=$1
+  if (( s >= 3600 )); then printf '%dh %02dm %02ds' $((s/3600)) $((s%3600/60)) $((s%60))
+  elif (( s >= 60 )); then printf '%dm %02ds' $((s/60)) $((s%60))
+  else printf '%ds' "$s"; fi
+}
+
+# ---------- cleanup / interrupt handling ----------
+CHILD_PID=""
+cleanup() {
+  # Background jobs ignore Ctrl-C in non-interactive shells, so stop them here
+  if [[ -n "$CHILD_PID" ]]; then
+    pkill -P "$CHILD_PID" 2>/dev/null || true     # e.g. tee / helper processes
+    kill "$CHILD_PID" 2>/dev/null || true
+  fi
+  if [[ "$PROGRESS" == true ]]; then printf '\033[?25h'; fi   # restore cursor
+}
+trap cleanup EXIT
+trap 'printf "\n"; echo "Interrupted." >&2; exit 130' INT TERM
+
+# ---------- progress helpers ----------
+SPIN=$'|/-\\'
+
+# Latest "n/m" Dockerfile step reported in a log (Podman, BuildKit, legacy Docker)
+progress_of() {
+  tail -c 65536 "$1" 2>/dev/null | sed -nE \
+    -e 's/^(\[[0-9]+\/[0-9]+\] )?(STEP|Step) ([0-9]+\/[0-9]+).*/\3/p' \
+    -e 's/^#[0-9]+ \[([^]]* )?([0-9]+\/[0-9]+)\].*/\2/p' | tail -n 1
+}
+
+# bar N M -> [#####---------------]
+bar() {
+  local n=$1 m=$2 w=20 f k out=""
+  (( m > 0 )) || { printf '[%*s]' "$w" ""; return; }
+  (( n > m )) && n=$m
+  f=$(( n * w / m ))
+  for (( k = 0; k < w; k++ )); do
+    if (( k < f )); then out+="#"; else out+="-"; fi
+  done
+  printf '[%s]' "$out"
+}
+
+# Run a command with all output appended to a log file (and echoed if --verbose)
+run_logged() {
+  local log="$1" rc=0; shift
+  printf '\n$ %s\n' "$*" >> "$log"
+  # Run in the background and `wait`, so a trapped Ctrl-C/TERM is handled at once
+  if [[ "$VERBOSE" == true ]]; then
+    { "$@" 2>&1 | tee -a "$log"; } &     # pipefail returns the command's status
+  else
+    "$@" >> "$log" 2>&1 &
+  fi
+  CHILD_PID=$!
+  wait "$CHILD_PID" || rc=$?
+  CHILD_PID=""
+  return "$rc"
+}
+
+# Run a command in the background, logging to a file while drawing a live
+# spinner + elapsed time (+ progress bar when the builder reports steps).
+run_with_progress() {
+  local label="$1" log="$2"; shift 2
+  local start=$SECONDS tick=0 frame=0 rc=0 prog="" info="" n m
+  printf '\n$ %s\n' "$*" >> "$log"
+  "$@" >> "$log" 2>&1 &
+  CHILD_PID=$!
+  printf '\033[?25l'                                  # hide cursor
+  while kill -0 "$CHILD_PID" 2>/dev/null; do
+    if (( tick >= 3 )); then                          # skip drawing for instant steps
+      if (( tick % 5 == 0 )) || [[ -z "$prog" ]]; then prog="$(progress_of "$log")"; fi
+      info=""
+      if [[ -n "$prog" ]]; then
+        n=${prog%/*}; m=${prog#*/}
+        info="$(bar "$n" "$m") ${n}/${m}  "
+      fi
+      printf '\r\033[K    %-28s %s %s%s' "$label" "${SPIN:$((frame % 4)):1}" "$info" \
+        "$(fmt_duration $((SECONDS - start)))"
+      frame=$((frame + 1))
+    fi
+    tick=$((tick + 1))
+    sleep 0.2
+  done
+  wait "$CHILD_PID" || rc=$?
+  CHILD_PID=""
+  printf '\r\033[K\033[?25h'                          # clear line, show cursor
+  return "$rc"
+}
+
+# step "label" logfile cmd...  -> prints one status line; on failure shows the
+# tail of the log and exits.
+step() {
+  local label="$1" log="$2"; shift 2
+  local start=$SECONDS rc=0
+  if [[ "$VERBOSE" == true ]]; then
+    echo "    ${label}"
+    run_logged "$log" "$@" || rc=$?
+  elif [[ "$PROGRESS" == true ]]; then
+    run_with_progress "$label" "$log" "$@" || rc=$?
+    printf '    %-28s ' "$label"
+  else
+    printf '    %-28s ' "$label"
+    run_logged "$log" "$@" || rc=$?
+  fi
+  local took; took="$(fmt_duration $((SECONDS - start)))"
+  if (( rc == 0 )); then
+    echo "ok (${took})"
+  else
+    echo "FAILED after ${took} (exit ${rc})"
+    echo >&2
+    echo "---- last 20 lines of ${log} ----" >&2
+    tail -n 20 "$log" >&2
+    echo "---- full log: ${log} ----" >&2
+    exit "$rc"
+  fi
+}
+
+# Resolve requested platforms into a de-duplicated list
+ARCHES=()
+if [[ "$ARCH_INPUT" == "all" ]]; then
+  ARCHES=(amd64 arm64)
+else
+  IFS=',' read -ra RAW <<< "$ARCH_INPUT"
+  for a in "${RAW[@]}"; do
+    n="$(normalize_arch "${a// /}")"
+    [[ " ${ARCHES[*]-} " == *" $n "* ]] || ARCHES+=("$n")
+  done
+fi
+
+DOCKERFILE="Dockerfile.${IMAGE_VARIANT}"
+BASE_TAG="${PHP_VERSION}-apache-${IMAGE_VARIANT}"
+MANIFEST="${REPO}:${BASE_TAG}"
+LOG_PREFIX="${LOG_DIR}/${REPO//[\/:]/_}_${BASE_TAG}"
+MANIFEST_LOG="${LOG_PREFIX}-manifest.log"
+
+[[ -f "$DOCKERFILE" ]] || { echo "Dockerfile not found: $DOCKERFILE" >&2; exit 1; }
+mkdir -p "$LOG_DIR"
+
+# Build metadata (computed once so every arch gets identical values)
+IMAGE_VERSION="${IMAGE_VERSION:-$BASE_TAG}"
+IMAGE_BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+BUILD_ARGS=(
+  --build-arg "PHP_VERSION=${PHP_VERSION}"
+  --build-arg "NODE_VERSION=${NODE_VERSION}"
+  --build-arg "IMAGE_VERSION=${IMAGE_VERSION}"
+  --build-arg "IMAGE_BUILD_DATE=${IMAGE_BUILD_DATE}"
+)
+
+# Docker's --squash is not supported by BuildKit
+DOCKER_BUILDKIT_VALUE=1
+if [[ "$SQUASH" == true && "$ENGINE" == "docker" ]]; then
+  DOCKER_BUILDKIT_VALUE=0
+  echo "WARNING: docker --squash is experimental, uses the legacy builder and" >&2
+  echo "         needs \"experimental\": true in the Docker daemon config." >&2
+fi
+
+echo "==> Engine:    ${ENGINE}"
+echo "==> Image:     PHP ${PHP_VERSION} | Node ${NODE_VERSION} | variant '${IMAGE_VARIANT}' | squash: ${SQUASH}"
+echo "==> Metadata:  IMAGE_VERSION=${IMAGE_VERSION} | IMAGE_BUILD_DATE=${IMAGE_BUILD_DATE}"
+echo "==> Platforms: ${ARCHES[*]}"
+echo "==> Logs:      ${LOG_DIR}/"
+
+# ---------- build each architecture ----------
+ARCH_IMAGES=()
+ARCH_LOGS=()
+total=${#ARCHES[@]}
+i=0
+for arch in "${ARCHES[@]}"; do
+  i=$((i + 1))
+  tag="${REPO}:${BASE_TAG}-${arch}"
+  log="${LOG_PREFIX}-${arch}.log"
+  : > "$log"
+
+  if [[ "$ENGINE" == "docker" ]]; then
+    cmd=(env "DOCKER_BUILDKIT=${DOCKER_BUILDKIT_VALUE}" docker build)
+  else
+    cmd=(podman image build)
+  fi
+  cmd+=(--platform "linux/${arch}")
+  if [[ "$SQUASH" == true ]]; then cmd+=(--squash); fi
+  cmd+=("${BUILD_ARGS[@]}" -t "${tag}" --file "${DOCKERFILE}" .)
+
+  echo
+  echo "==> [${i}/${total}] linux/${arch} -> ${tag}"
+  echo "    log: ${log}"
+  step "build" "$log" "${cmd[@]}"
+
+  ARCH_IMAGES+=("${tag}")
+  ARCH_LOGS+=("${log}")
+done
+
+# ---------- manifest (+ push) ----------
+echo
+echo "==> Manifest ${MANIFEST}"
+: > "$MANIFEST_LOG"
+
+if [[ "$ENGINE" == "podman" ]]; then
+  echo "    log: ${MANIFEST_LOG}"
+  # Remove stale manifest so reruns don't fail
+  podman manifest rm "${MANIFEST}" >> "$MANIFEST_LOG" 2>&1 || true
+  step "create" "$MANIFEST_LOG" podman manifest create "${MANIFEST}"
+  for img in "${ARCH_IMAGES[@]}"; do
+    step "add ${img##*:}" "$MANIFEST_LOG" \
+      podman manifest add "${MANIFEST}" "containers-storage:localhost/${img}"
+  done
+
+  if [[ "$PUSH" == true ]]; then
+    for idx in "${!ARCH_IMAGES[@]}"; do
+      step "push ${ARCH_IMAGES[$idx]##*:}" "${ARCH_LOGS[$idx]}" podman push "${ARCH_IMAGES[$idx]}"
+    done
+    step "push manifest" "$MANIFEST_LOG" \
+      podman manifest push --all "${MANIFEST}" "docker://${MANIFEST}"
+  fi
+  INSPECT="podman manifest inspect ${MANIFEST}"
+else
+  if [[ "$PUSH" == true ]]; then
+    echo "    log: ${MANIFEST_LOG}"
+    # docker manifest needs the arch images to already be in the registry
+    for idx in "${!ARCH_IMAGES[@]}"; do
+      step "push ${ARCH_IMAGES[$idx]##*:}" "${ARCH_LOGS[$idx]}" docker push "${ARCH_IMAGES[$idx]}"
+    done
+    docker manifest rm "${MANIFEST}" >> "$MANIFEST_LOG" 2>&1 || true
+    step "create" "$MANIFEST_LOG" docker manifest create --amend "${MANIFEST}" "${ARCH_IMAGES[@]}"
+    step "push manifest" "$MANIFEST_LOG" docker manifest push "${MANIFEST}"
+    INSPECT="docker manifest inspect ${MANIFEST}"
+  else
+    echo "    skipped: Docker can only build a manifest list from images in a registry."
+    echo "    Re-run with --push to push the images and create/push ${MANIFEST}."
+    INSPECT=""
+  fi
+fi
+
+echo
+echo "Done."
+for log in "${ARCH_LOGS[@]}"; do echo "  log: ${log}"; done
+if [[ -n "${INSPECT}" ]]; then echo "  inspect: ${INSPECT}"; fi
