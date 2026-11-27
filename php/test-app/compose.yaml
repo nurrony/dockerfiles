@@ -7,7 +7,6 @@ services:
       - "8443:8443"
     environment:
       TZ: Asia/Dhaka
-      VIRTUAL_PORT: 8443
       VERIFY_SSL: "true"
       VIRTUAL_HOST: ${VIRTUAL_HOST:-localhost}
       APACHE_DOCUMENT_ROOT: /var/www/html/public
