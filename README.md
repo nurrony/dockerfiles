@@ -32,10 +32,6 @@ This repository contains Dockerfiles and supporting configuration used to build 
 │   └── Dockerfile.maven38-amazoncorreto-17
 │
 └── php/
-    ├── 7-apache/
-    │   └── dev/
-    ├── 8-apache/
-    ├── legacy/
     └── test-app/
 
 ## Getting Started

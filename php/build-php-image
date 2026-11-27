@@ -9,14 +9,14 @@
 #   ./build-php-image [options]
 #
 # Options:
-#   -p, --php VERSION        PHP version            (default: 8.3)
+#   -p, --php VERSION        PHP version            (default: 8.4)
 #   -n, --node VERSION       Node version           (default: 24)
 #   -v, --variant NAME       Image variant: dev|prod (default: dev)
 #   -a, --arch LIST          Comma-separated platforms. Accepts amd64, x86_64,
 #                            x64, arm64, aarch64, or "all"   (default: all)
 #   -r, --repo NAME          Image repository       (default: nmrony/php)
 #   -i, --image-version VER  Value for IMAGE_VERSION build arg
-#                            (default: <php>-apache-<variant>, e.g. 8.3-apache-dev)
+#                            (default: <php>-apache-<variant>, e.g. 8.4-apache-dev)
 #   -e, --engine NAME        Force container engine: docker|podman
 #                            (default: docker if available, else podman)
 #   -s, --squash             Squash the newly built layers into a single layer
