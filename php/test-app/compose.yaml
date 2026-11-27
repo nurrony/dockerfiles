@@ -1,16 +1,18 @@
 services:
   php-test-app:
-    image: nmrony/php:8.5-apache-prod
+    env_file: .env
+    image: nmrony/php:8.4-apache-prod
     container_name: php-test-app
     ports:
       - "8443:8443"
     environment:
       TZ: Asia/Dhaka
       VIRTUAL_PORT: 8443
+      VERIFY_SSL: "true"
       VIRTUAL_HOST: ${VIRTUAL_HOST:-localhost}
       APACHE_DOCUMENT_ROOT: /var/www/html/public
     volumes:
       - ./webroot:/var/www/html:rw
-      - ./configs/php:/home/app_user/.config/php:ro
+      - ./configs/php:/home/app_user/.config/php
       - ./configs/supervisor:/etc/supervisor/conf.d:ro
       - ./certs:/home/app_user/.local/share/ca-certificates/corporate:ro
