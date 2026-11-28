@@ -1,0 +1,23 @@
+services:
+  app:
+    image: nmrony/php:8.4-apache-experiment-arm64
+    container_name: laravel-app
+    restart: unless-stopped
+
+    ports:
+      - "8080:8080"
+      - "8443:8443"
+
+    volumes:
+      - ./webroot:/var/www/html:rw
+      - ./configs/php:/usr/local/etc/php/conf.d/custom:ro
+      - ./configs/supervisor:/etc/supervisor/conf.d/custom:ro
+      - ./certs:/etc/apache2/ssl:ro
+    environment:
+      TZ: Asia/Dhaka
+      VERIFY_SSL: true
+      APACHE_SERVER_NAME: exp.grameenpone.localhost
+      APACHE_DOCUMENT_ROOT: /var/www/html/public
+      APACHE_SSL_CERT: /etc/apache2/ssl/localhost.crt
+      APACHE_SSL_KEY: /etc/apache2/ssl/localhost.key
+      APACHE_SSL_CHAIN: /etc/apache2/ssl/ca_bundle.crt

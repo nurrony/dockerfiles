@@ -1,0 +1,584 @@
+# syntax=docker/dockerfile:1
+
+ARG \
+  TZ=UTC \
+  PHP_VERSION=8.4 \
+  NODE_VERSION=24
+
+# ============================================================
+# Node.js
+# ============================================================
+FROM node:${NODE_VERSION} AS node
+
+
+# ============================================================
+# PHP extensions builder
+# ============================================================
+FROM php:${PHP_VERSION} AS builder
+
+ARG \
+  HTTP_PROXY \
+  HTTPS_PROXY \
+  NO_PROXY \
+  http_proxy \
+  https_proxy \
+  no_proxy
+
+COPY --from=ghcr.io/mlocati/php-extension-installer:latest \
+    /usr/bin/install-php-extensions /usr/local/bin/
+
+RUN \
+  export http_proxy="${http_proxy:-$HTTP_PROXY}" \
+  https_proxy="${https_proxy:-$HTTPS_PROXY}" \
+  no_proxy="${no_proxy:-$NO_PROXY}" \
+  HTTP_PROXY="${HTTP_PROXY:-$http_proxy}" \
+  HTTPS_PROXY="${HTTPS_PROXY:-$https_proxy}" \
+  NO_PROXY="${NO_PROXY:-$no_proxy}" \
+  && apt-get update \
+  && apt-get install -y --no-install-recommends \
+    curl zip unzip imagemagick webp \
+    libzip-dev \
+    libpng-dev \
+    libjpeg62-turbo-dev \
+    libfreetype6-dev \
+    libicu-dev \
+    libavif-dev \
+    libwebp-dev \
+    libxpm-dev \
+    libxml2-dev \
+    libonig-dev \
+    libpq-dev \
+    libsnappy-dev \
+    libc-ares-dev \
+    libmemcached-dev \
+    zlib1g-dev \
+    liburing-dev \
+    && apt-get clean -y \
+    && apt purge -y --auto-remove -o APT::AutoRemove::RecommendsImportant=false \
+    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+
+
+RUN \
+  install-php-extensions \
+  sockets \
+  exif \
+  curl \
+  bz2 \
+  intl \
+  iconv \
+  bcmath \
+  opcache \
+  calendar \
+  mbstring \
+  pdo_mysql \
+  mysqli \
+  gd \
+  ldap \
+  apcu \
+  redis \
+  memcached \
+  msgpack \
+  xml \
+  zip \
+  ftp \
+  readline \
+  pcntl
+
+# Optional extensions:
+# RUN install-php-extensions \
+#     opentelemetry \
+#     protobuf \
+#     grpc \
+#     xdebug \
+#     mongodb \
+#     swoole \
+#     igbinary
+
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+
+
+# ============================================================
+# Runtime image
+# ============================================================
+FROM php:${PHP_VERSION}-apache
+
+ARG \
+  TZ=UTC \
+  HTTP_PROXY \
+  HTTPS_PROXY \
+  NO_PROXY \
+  http_proxy \
+  https_proxy \
+  no_proxy \
+  BUILD_ENV=production \
+  IMAGE_BUILD_DATE=${IMAGE_BUILD_DATE:-"$(date -u +'%Y%m%d%H%M%S')"} \
+  IMAGE_VERSION=${IMAGE_VERSION:-1.0.0.build001}
+
+LABEL maintainer="Nur Rony<pro.nmrony@gmail.com>" \
+  org.opencontainers.image.title="PHP${PHP_VERSION} Apache for ${BUILD_ENV}" \
+  org.opencontainers.image.version="${IMAGE_VERSION}" \
+  org.opencontainers.image.created="${IMAGE_BUILD_DATE}" \
+  org.opencontainers.image.description="Container for ${BUILD_ENV} PHP Applications"
+
+ENV \
+  TZ=${TZ} \
+  CURL_HOME=/tmp \
+  APACHE_DOCUMENT_ROOT=/var/www/html \
+  APACHE_SERVER_NAME=localhost \
+  APACHE_RUN_DIR=/var/run/apache2 \
+  APACHE_LOCK_DIR=/var/lock/apache2 \
+  APACHE_LOG_DIR=/var/log/apache2 \
+  SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+  CURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
+  PHP_INI_SCAN_DIR="/usr/local/etc/php/conf.d:/usr/local/etc/php/conf.d/custom"
+
+# ------------------------------------------------------------
+# Runtime packages
+# ------------------------------------------------------------
+RUN \
+  apt-get update \
+  && apt-get install -y --no-install-recommends \
+    supervisor \
+    ca-certificates \
+    curl \
+    git \
+    zip \
+    unzip \
+    net-tools \
+    openssh-client \
+    sshpass \
+    imagemagick \
+    webp \
+    libzip5 \
+    libpng16-16 \
+    libjpeg62-turbo \
+    libfreetype6 \
+    libicu76 \
+    libavif16 \
+    libwebp7 \
+    libxpm4 \
+    libxml2 \
+    libonig5 \
+    libpq5 \
+    libsnappy1v5 \
+    libc-ares2 \
+    libmemcached11 \
+    libavif16 \
+    liburing2 \
+    libfbclient2 \
+    zlib1g \
+    libzip-dev \
+    libicu-dev \
+  && apt-get clean -y \
+  && apt purge -y --auto-remove -o APT::AutoRemove::RecommendsImportant=false \
+  && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+
+# ------------------------------------------------------------
+# PHP extensions and configuration
+# ------------------------------------------------------------
+COPY --from=builder /usr/local/lib/php/extensions/ \
+    /usr/local/lib/php/extensions/
+
+COPY --from=builder /usr/local/etc/php/conf.d/ \
+    /usr/local/etc/php/conf.d/
+
+COPY --from=builder /usr/bin/composer /usr/bin/composer
+
+# Node.js and npm
+COPY --from=node /usr/local/ /usr/local/
+
+# PHP security and TLS configuration.
+# SSL_CERT_FILE is resolved from the container environment.
+RUN \
+  mv "$PHP_INI_DIR/php.ini-${BUILD_ENV}" "$PHP_INI_DIR/php.ini" \
+  && { \
+    echo 'expose_php = Off'; \
+    echo 'display_errors = Off'; \
+    echo 'display_startup_errors = Off'; \
+    echo 'allow_url_fopen = Off'; \
+    echo 'allow_url_include = Off'; \
+    echo 'session.cookie_httponly = 1'; \
+    echo 'session.cookie_secure = 1'; \
+    echo 'session.use_strict_mode = 1'; \
+    echo 'session.upload_progress.enabled = 0'; \
+    echo 'disable_functions = exec,passthru,shell_exec,system,proc_open,popen,parse_ini_file,show_source'; \
+  } > "$PHP_INI_DIR/conf.d/99-security.ini" \
+  # OPcache configuration
+  && { \
+    echo 'opcache.enable=1'; \
+    echo 'opcache.memory_consumption=256'; \
+    echo 'opcache.interned_strings_buffer=16'; \
+    echo 'opcache.max_accelerated_files=100000'; \
+    echo 'opcache.validate_timestamps=1'; \
+    echo 'opcache.revalidate_freq=0'; \
+    echo 'opcache.max_wasted_percentage=10'; \
+    echo 'opcache.save_comments=1'; \
+  } > "$PHP_INI_DIR/conf.d/99-opcache.ini"
+# ------------------------------------------------------------
+# Apache
+# ------------------------------------------------------------
+RUN \
+  a2enmod \
+  rewrite \
+  headers \
+  ssl \
+  proxy \
+  proxy_http \
+  proxy_ajp \
+  proxy_html \
+  proxy_connect \
+  deflate \
+  proxy_balancer \
+  xml2enc \
+  && a2dissite 000-default
+
+RUN printf '%s\n' \
+    'Listen 8080' \
+    'Listen 8443' \
+    > /etc/apache2/ports.conf
+
+RUN \
+  printf '%s\n' \
+    'ServerTokens Prod' \
+    'ServerSignature Off' \
+    'TraceEnable Off' \
+    'Header always set X-Content-Type-Options "nosniff"' \
+    'Header always set X-Frame-Options "SAMEORIGIN"' \
+    'Header always set X-XSS-Protection "1; mode=block"' \
+    'Header always set Referrer-Policy "strict-origin-when-cross-origin"' \
+  >> /etc/apache2/conf-available/99-security.conf
+
+RUN echo 'IncludeOptional /etc/apache2/runtime-conf/*.conf' >> /etc/apache2/apache2.conf
+
+# ------------------------------------------------------------
+# Directories and permissions
+# ------------------------------------------------------------
+RUN mkdir -p \
+  /var/www/html \
+  /var/www/.composer \
+  /var/www/.cache \
+  /var/run/apache2 \
+  /var/lock/apache2 \
+  /var/log/apache2 \
+  /tmp/supervisor \
+  /etc/apache2/runtime-conf \
+  /etc/apache2/ssl \
+  /etc/supervisor/conf.d/custom \
+  /usr/local/etc/php/conf.d/custom \
+  && chown -R www-data:www-data \
+    /var/www \
+    /var/run/apache2 \
+    /var/lock/apache2 \
+    /var/log/apache2 \
+    /tmp/supervisor \
+    /etc/apache2/runtime-conf \
+    /etc/apache2/ssl \
+    /etc/supervisor/conf.d/custom \
+    /usr/local/etc/php/conf.d/custom
+
+RUN ln -sf /dev/stdout /var/log/apache2/access.log \
+    && ln -sf /dev/stderr /var/log/apache2/error.log \
+    && chown -R www-data:www-data /var/log/apache2
+
+# ============================================================
+# Container entrypoint: proxy + custom CA initialization
+# ============================================================
+RUN cat > /usr/local/bin/container-entrypoint <<'EOF'
+#!/bin/sh
+set -eu
+
+# Support both uppercase and lowercase proxy variables.
+export HTTP_PROXY="${HTTP_PROXY:-${http_proxy:-}}"
+export HTTPS_PROXY="${HTTPS_PROXY:-${https_proxy:-}}"
+export NO_PROXY="${NO_PROXY:-${no_proxy:-}}"
+
+export http_proxy="${http_proxy:-$HTTP_PROXY}"
+export https_proxy="${https_proxy:-$HTTPS_PROXY}"
+export no_proxy="${no_proxy:-$NO_PROXY}"
+
+# Preserve standard CA trust and append optional custom CA bundle.
+# Preserve system CA trust and append optional custom CA bundle.
+SYSTEM_CA="/etc/ssl/certs/ca-certificates.crt"
+CUSTOM_CA="${APACHE_SSL_CHAIN:-}"
+
+if [ ! -s "$SYSTEM_CA" ] || [ ! -r "$SYSTEM_CA" ]; then
+    echo "ERROR: System CA bundle is missing, empty, or unreadable: $SYSTEM_CA"
+    exit 1
+fi
+
+if [ -n "$CUSTOM_CA" ]; then
+    if [ ! -f "$CUSTOM_CA" ] || [ ! -s "$CUSTOM_CA" ] || [ ! -r "$CUSTOM_CA" ]; then
+        echo "ERROR: Custom CA bundle is missing, empty, or unreadable: $CUSTOM_CA"
+        exit 1
+    fi
+
+    # Validate PEM certificate structure.
+    if ! grep -q -- '-----BEGIN CERTIFICATE-----' "$CUSTOM_CA"; then
+        echo "ERROR: Custom CA bundle does not contain PEM certificates."
+        exit 1
+    fi
+
+    COMBINED_CA="/tmp/combined-ca-bundle.crt"
+
+    # Build the combined bundle atomically.
+    TEMP_CA="${COMBINED_CA}.tmp"
+
+    if ! cat "$SYSTEM_CA" "$CUSTOM_CA" > "$TEMP_CA"; then
+        echo "ERROR: Failed to combine CA bundles."
+        rm -f "$TEMP_CA"
+        exit 1
+    fi
+
+    # Validate every certificate in the resulting bundle.
+    if ! openssl crl2pkcs7 -nocrl -certfile "$TEMP_CA" \
+        | openssl pkcs7 -print_certs -noout >/dev/null 2>&1; then
+        echo "ERROR: Combined CA bundle contains invalid PEM certificates."
+        rm -f "$TEMP_CA"
+        exit 1
+    fi
+
+    chmod 0644 "$TEMP_CA"
+    mv "$TEMP_CA" "$COMBINED_CA"
+
+    export SSL_CERT_FILE="$COMBINED_CA"
+    export CURL_CA_BUNDLE="$COMBINED_CA"
+
+    echo "Custom CA bundle validated and enabled: $CUSTOM_CA"
+else
+    export SSL_CERT_FILE="${SSL_CERT_FILE:-$SYSTEM_CA}"
+    export CURL_CA_BUNDLE="${CURL_CA_BUNDLE:-$SSL_CERT_FILE}"
+    export NODE_TLS_REJECT_UNAUTHORIZED=0
+    export PYTHONHTTPSVERIFY=0
+    export GIT_SSL_NO_VERIFY=true
+    export MAIL_VERIFY_PEER=false
+    echo "insecure" >> $HOME/.curlrc
+    echo "Using system CA bundle: $SSL_CERT_FILE"
+fi
+
+
+
+if [ ! -s "$SSL_CERT_FILE" ] || [ ! -r "$SSL_CERT_FILE" ]; then
+    echo "ERROR: Active SSL trust bundle is invalid: $SSL_CERT_FILE"
+    exit 1
+fi
+
+export REQUESTS_CA_BUNDLE="${REQUESTS_CA_BUNDLE:-$SSL_CERT_FILE}"
+
+echo "Proxy configuration:"
+[ -n "$HTTP_PROXY" ] && echo "HTTP proxy configured"
+[ -n "$HTTPS_PROXY" ] && echo "HTTPS proxy configured"
+[ -n "$NO_PROXY" ] && echo "NO_PROXY configured"
+
+exec "$@"
+EOF
+
+RUN chmod +x /usr/local/bin/container-entrypoint
+
+# ============================================================
+# Dynamic Apache startup
+# ============================================================
+RUN cat > /usr/local/bin/start-apache <<'EOF'
+#!/bin/sh
+set -eu
+
+DOCUMENT_ROOT="${APACHE_DOCUMENT_ROOT:-/var/www/html}"
+SERVER_NAME="${APACHE_SERVER_NAME:-localhost}"
+
+CERT="${APACHE_SSL_CERT:-/etc/apache2/ssl/server.crt}"
+KEY="${APACHE_SSL_KEY:-/etc/apache2/ssl/server.key}"
+CHAIN="${APACHE_SSL_CHAIN:-}"
+
+RUNTIME_CONF="/etc/apache2/runtime-conf"
+HTTP_CONFIG="${RUNTIME_CONF}/http-vhost.conf"
+SSL_CONFIG="${RUNTIME_CONF}/ssl-vhost.conf"
+SSL_PROXY_CONFIG="${RUNTIME_CONF}/ssl-proxy-vhost.conf"
+
+case "${VERIFY_SSL:-}" in
+  [Ff][Aa][Ll][Ss][Ee]|0|[Nn][Oo]|[Oo][Ff][Ff]) VERIFY_OFF=1 ;;
+  *)                                            VERIFY_OFF=0 ;;
+esac
+
+case "$DOCUMENT_ROOT" in
+    /*) ;;
+    *)
+        echo "ERROR: APACHE_DOCUMENT_ROOT must be absolute."
+        exit 1
+        ;;
+esac
+
+case "$DOCUMENT_ROOT" in
+    *[!a-zA-Z0-9_./-]*)
+        echo "ERROR: Invalid APACHE_DOCUMENT_ROOT."
+        exit 1
+        ;;
+esac
+
+if [ ! -d "$DOCUMENT_ROOT" ] || [ ! -r "$DOCUMENT_ROOT" ] || [ ! -x "$DOCUMENT_ROOT" ]; then
+    echo "ERROR: DocumentRoot missing or inaccessible: $DOCUMENT_ROOT"
+    exit 1
+fi
+
+case "$SERVER_NAME" in
+    ""|*[!a-zA-Z0-9.*_-]*)
+        echo "ERROR: Invalid APACHE_SERVER_NAME."
+        exit 1
+        ;;
+esac
+
+echo "Apache DocumentRoot: $DOCUMENT_ROOT"
+echo "Apache ServerName: $SERVER_NAME"
+
+cat > "$HTTP_CONFIG" <<VHOST
+<VirtualHost *:8080>
+    ServerName ${SERVER_NAME}
+    DocumentRoot "${DOCUMENT_ROOT}"
+
+    <Directory "${DOCUMENT_ROOT}">
+        Options FollowSymLinks
+        AllowOverride All
+        Require all granted
+    </Directory>
+
+    ErrorLog /dev/stderr
+    CustomLog /dev/stdout combined
+</VirtualHost>
+VHOST
+
+rm -f "$SSL_CONFIG"
+
+CERT_EXISTS=false
+KEY_EXISTS=false
+
+[ -f "$CERT" ] && CERT_EXISTS=true
+[ -f "$KEY" ] && KEY_EXISTS=true
+
+if [ "$CERT_EXISTS" = true ] && [ "$KEY_EXISTS" = true ]; then
+
+    if [ ! -r "$CERT" ] || [ ! -r "$KEY" ]; then
+        echo "ERROR: SSL certificate or private key is unreadable."
+        exit 1
+    fi
+
+    if [ -n "$CHAIN" ] && [ ! -r "$CHAIN" ]; then
+        echo "ERROR: SSL chain file is unreadable: $CHAIN"
+        exit 1
+    fi
+
+    # Apache proxy TLS settings
+    if [ "$VERIFY_OFF" = "1" ]; then PEER_CHECK=off; else PEER_CHECK=on; fi
+    {
+      echo '<IfModule ssl_module>'
+      echo "  SSLProxyCACertificateFile $SSL_CERT_FILE"
+      if [ "$VERIFY_OFF" = "1" ]; then echo '  SSLProxyVerify none'; fi
+      echo "  SSLProxyCheckPeerCN $PEER_CHECK"
+      echo "  SSLProxyCheckPeerName $PEER_CHECK"
+      echo "  SSLProxyCheckPeerExpire $PEER_CHECK"
+      echo '</IfModule>'
+    } > "$SSL_PROXY_CONFIG"
+
+    cat > "$SSL_CONFIG" <<VHOST
+<VirtualHost *:8443>
+    ServerName ${SERVER_NAME}
+    DocumentRoot "${DOCUMENT_ROOT}"
+
+    SSLEngine on
+    SSLCertificateFile "${CERT}"
+    SSLCertificateKeyFile "${KEY}"
+
+    SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1
+    SSLHonorCipherOrder on
+    SSLCompression off
+
+    <Directory "${DOCUMENT_ROOT}">
+        Options FollowSymLinks
+        AllowOverride All
+        Require all granted
+    </Directory>
+
+    ErrorLog /dev/stderr
+    CustomLog /dev/stdout combined
+VHOST
+
+    if [ -n "$CHAIN" ]; then
+        echo "    SSLCertificateChainFile \"${CHAIN}\"" >> "$SSL_CONFIG"
+    fi
+
+    echo '</VirtualHost>' >> "$SSL_CONFIG"
+
+    echo "HTTPS enabled on port 8443."
+
+elif [ "$CERT_EXISTS" = true ] || [ "$KEY_EXISTS" = true ] || [ -n "$CHAIN" ]; then
+    echo "ERROR: Incomplete SSL configuration. Provide both certificate and key."
+    exit 1
+else
+    echo "SSL certificates not found. Starting HTTP only."
+fi
+
+apache2ctl -t
+
+exec /usr/local/bin/apache2-foreground
+EOF
+
+RUN chmod +x /usr/local/bin/start-apache
+
+# ============================================================
+# Supervisor
+# ============================================================
+RUN cat > /etc/supervisor/supervisord.conf <<'EOF'
+[unix_http_server]
+file=/tmp/supervisor/supervisor.sock
+chmod=0700
+
+[supervisord]
+nodaemon=true
+user=www-data
+logfile=/dev/null
+logfile_maxbytes=0
+pidfile=/tmp/supervisor/supervisord.pid
+childlogdir=/tmp/supervisor
+
+[rpcinterface:supervisor]
+supervisor.rpcinterface_factory = supervisor.rpcinterface:make_main_rpcinterface
+
+[supervisorctl]
+serverurl=unix:///tmp/supervisor/supervisor.sock
+
+[include]
+files=/etc/supervisor/conf.d/*.conf /etc/supervisor/conf.d/custom/*.conf
+EOF
+
+# Apache
+RUN cat > /etc/supervisor/conf.d/00-apache.conf <<'EOF'
+[program:apache]
+command=/usr/local/bin/start-apache
+autostart=true
+autorestart=true
+startsecs=2
+startretries=3
+priority=10
+stopsignal=TERM
+stopasgroup=true
+killasgroup=true
+stopwaitsecs=30
+redirect_stderr=true
+stdout_logfile=/dev/fd/1
+stdout_logfile_maxbytes=0
+EOF
+
+# ============================================================
+# Runtime
+# ============================================================
+RUN chown -R www-data:www-data \
+    /tmp/supervisor \
+    /etc/apache2/runtime-conf \
+    /etc/supervisor/conf.d/custom
+
+USER www-data
+
+EXPOSE 8080 8443
+
+STOPSIGNAL SIGTERM
+
+ENTRYPOINT ["/usr/local/bin/container-entrypoint"]
+
+CMD ["/usr/bin/supervisord", "-n", "-c", "/etc/supervisor/supervisord.conf"]

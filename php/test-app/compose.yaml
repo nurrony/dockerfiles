@@ -1,7 +1,7 @@
 services:
   php-test-app:
     env_file: .env
-    image: nmrony/php:8.4-apache-prod
+    image: nmrony/php:8.4-apache-dev-arm64
     container_name: php-test-app
     ports:
       - "8443:8443"

@@ -11,7 +11,7 @@
 # Options:
 #   -p, --php VERSION        PHP version            (default: 8.4)
 #   -n, --node VERSION       Node version           (default: 24)
-#   -v, --variant NAME       Image variant: dev|prod (default: dev)
+#   -v, --variant NAME       Image variant: dev|prod|experiment (default: dev)
 #   -a, --arch LIST          Comma-separated platforms. Accepts amd64, x86_64,
 #                            x64, arm64, aarch64, or "all"   (default: all)
 #   -r, --repo NAME          Image repository       (default: nmrony/php)
@@ -62,6 +62,7 @@ ARCH_INPUT="all"
 REPO="nmrony/php"
 ENGINE="${ENGINE:-}"
 IMAGE_VERSION=""
+BUILD_ENV="development"
 LOG_DIR="./logs"
 VERBOSE=false
 PROGRESS=true
@@ -256,13 +257,20 @@ MANIFEST_LOG="${LOG_PREFIX}-manifest.log"
 [[ -f "$DOCKERFILE" ]] || { echo "Dockerfile not found: $DOCKERFILE" >&2; exit 1; }
 mkdir -p "$LOG_DIR"
 
+if [ "$IMAGE_VARIANT" = "dev" ]; then
+    BUILD_ENV="development"
+else
+    BUILD_ENV="production"
+fi
 # Build metadata (computed once so every arch gets identical values)
 IMAGE_VERSION="${IMAGE_VERSION:-$BASE_TAG}"
 IMAGE_BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+BUILD_ENV=${BUILD_ENV}
 BUILD_ARGS=(
   --build-arg "PHP_VERSION=${PHP_VERSION}"
   --build-arg "NODE_VERSION=${NODE_VERSION}"
   --build-arg "IMAGE_VERSION=${IMAGE_VERSION}"
+  --build-arg "BUILD_ENV=${BUILD_ENV}"
   --build-arg "IMAGE_BUILD_DATE=${IMAGE_BUILD_DATE}"
 )
 
@@ -276,7 +284,7 @@ fi
 
 echo "==> Engine:    ${ENGINE}"
 echo "==> Image:     PHP ${PHP_VERSION} | Node ${NODE_VERSION} | variant '${IMAGE_VARIANT}' | squash: ${SQUASH}"
-echo "==> Metadata:  IMAGE_VERSION=${IMAGE_VERSION} | IMAGE_BUILD_DATE=${IMAGE_BUILD_DATE}"
+echo "==> Metadata:  IMAGE_VERSION=${IMAGE_VERSION} | Environment=${BUILD_ENV} | IMAGE_BUILD_DATE=${IMAGE_BUILD_DATE}"
 echo "==> Platforms: ${ARCHES[*]}"
 echo "==> Logs:      ${LOG_DIR}/"
 
