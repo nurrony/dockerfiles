@@ -8,38 +8,43 @@ This repository contains Dockerfiles and supporting configuration used to build 
 
 | Image | Description |
 |---|---|
-| [`alpine-mongo`](./alpine-mongo) | Lightweight MongoDB image based on Alpine Linux |
 | [`awscli`](./awscli) | AWS CLI and AWS Elastic Beanstalk CLI container |
 | [`maven`](./maven) | Maven build environment with Amazon Corretto |
-| [`php`](./php) | PHP/Apache application images and development variants |
+| [`php`](./php) | Muti Archicture Production ready and Development  PHP/Apache image for modern PHP application and framework |
 
 ## Repository Structure
 
 ```text
 .
-├── alpine-mongo/
-│   ├── Dockerfile
-│   ├── entrypoint.sh
-│   └── README.md
-│
-├── awscli/
-│   ├── Dockerfile
+├── awscli
 │   ├── aws-commands.sh
 │   ├── docker-entrypoint.sh
+│   ├── Dockerfile
 │   └── README.md
-│
-├── maven/
-│   └── Dockerfile.maven38-amazoncorreto-17
-│
-└── php/
-    └── test-app/
+├── composer
+│   ├── build
+│   ├── Containerfile
+│   ├── logs
+│   └── README.md
+├── maven
+│   ├── Dockerfile.maven38-amazoncorreto-17
+│   └── README.md
+├── php
+│   ├── apps
+│   ├── build-php-image
+│   ├── Dockerfile
+│   ├── Dockerfile.alpine
+│   ├── modules
+│   └── README.md
+└── README.md
+```
 
 ## Getting Started
 
 Clone the repository:
 
 ```bash
-git clone https://github.com/nmrony/dockerfiles.git
+git clone https://github.com/nurrony/dockerfiles.git
 cd dockerfiles
 ```
 
