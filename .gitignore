@@ -22,3 +22,5 @@ bin-release/
 
 *.log
 .env*
+certs/
+**/.DS_Store

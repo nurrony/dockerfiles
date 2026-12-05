@@ -1,0 +1,16 @@
+# PHP extensions that MUST be installed - the build fails if any is missing.
+# One or more per line, separated by spaces or commas. '#' starts a comment.
+exif
+curl
+bz2
+intl
+iconv
+bcmath
+opcache
+mbstring
+pdo_mysql
+gd
+xml
+zip
+pcntl
+fileinfo

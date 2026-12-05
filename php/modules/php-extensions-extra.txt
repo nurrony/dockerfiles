@@ -1,0 +1,4 @@
+# php extensions to install
+ldap
+redis
+sockets

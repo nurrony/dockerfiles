@@ -1,0 +1,3 @@
+# PHP extensions installed on a best-effort basis - failures only warn.
+# apcu
+# imagick

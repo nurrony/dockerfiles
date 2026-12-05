@@ -1,0 +1,13 @@
+rewrite
+headers
+expires
+deflate
+ssl
+remoteip
+cache
+cache_disk
+reqtimeout
+setenvif
+http2
+filter
+unique_id

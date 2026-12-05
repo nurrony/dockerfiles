@@ -1,0 +1,8 @@
+index.php
+*.ini
+certs
+.vscode
+commands
+Dockerfile.*
+.git
+*/**
