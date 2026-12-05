@@ -1,9 +1,9 @@
 services:
   app:
-    image: nmrony/php:8.4-apache-experiment-arm64
+    image: localhost/nmrony/php:8.4-apache-dev
     container_name: laravel-app
+    platform: linux/amd64
     restart: unless-stopped
-
     ports:
       - "8080:8080"
       - "8443:8443"
@@ -21,3 +21,4 @@ services:
       APACHE_SSL_CERT: /etc/apache2/ssl/localhost.crt
       APACHE_SSL_KEY: /etc/apache2/ssl/localhost.key
       APACHE_SSL_CHAIN: /etc/apache2/ssl/ca_bundle.crt
+      CUSTOM_CA_BUNDLE: /etc/apache2/ssl/ca_bundle.crt

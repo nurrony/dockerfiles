@@ -11,14 +11,51 @@
 # Options:
 #   -p, --php VERSION        PHP version            (default: 8.4)
 #   -n, --node VERSION       Node version           (default: 24)
-#   -v, --variant NAME       Image variant: dev|prod|experiment (default: dev)
-#   -a, --arch LIST          Comma-separated platforms. Accepts amd64, x86_64,
-#                            x64, arm64, aarch64, or "all"   (default: all)
+#   -v, --variant NAME       Image variant: regular|alpine  (default: regular)
+#                            regular -> ./Dockerfile
+#                            any other NAME (e.g. alpine) -> ./Dockerfile.NAME
+#                            and NAME appears in the image tags
+#   -b, --build-env ENV      Build environment: dev|prod  (default: dev)
+#                            (development / production are accepted too).
+#                            Selects the -dev / -prod tag suffix and sets the
+#                            BUILD_ENV build arg to "development" / "production"
+#   -a, --arch LIST          Comma-separated platforms, or "all" (= amd64,arm64).
+#                            Accepted names (aliases in brackets):
+#                              amd64 (x86_64, x64)      arm64 (aarch64)
+#                              armv7 (arm, armhf)       armv6    armv5 (armel)
+#                              386 (i386, i686, x86)    ppc64le (ppc64el)
+#                              s390x   riscv64   mips64le   loong64
+#                            Full platform strings such as linux/arm/v7 also work.
+#                            (default: all)
 #   -r, --repo NAME          Image repository       (default: nmrony/php)
 #   -i, --image-version VER  Value for IMAGE_VERSION build arg
 #                            (default: <php>-apache-<variant>, e.g. 8.4-apache-dev)
 #   -e, --engine NAME        Force container engine: docker|podman
 #                            (default: docker if available, else podman)
+#   -d, --dns LIST           DNS server(s) used during the build. Comma-separated
+#                            and/or repeat the option. "none" disables it.
+#                            (default: 8.8.8.8; Podman only, see Notes)
+#   -N, --network MODE       Network mode for the build's RUN steps, passed to
+#                            --network. Docker: default|host|none|<name>.
+#                            Podman: host|none|private|pasta|slirp4netns|...
+#                            (default: engine default)
+#       --php-required FILE  File listing PHP extensions that must be installed
+#                            (the Dockerfile should fail the build if one can't
+#                            be). Passed as build arg PHP_EXTENSIONS_REQUIRED.
+#       --php-optional FILE  File listing PHP extensions that are installed on a
+#                            best-effort basis (failures should only warn).
+#                            Passed as build arg PHP_EXTENSIONS_OPTIONAL.
+#       --php-extra FILE     File listing extra, ad-hoc PHP extensions installed in
+#                            addition to the required list (treated as required;
+#                            handy for per-environment additions such as xdebug).
+#                            Passed as build arg PHP_EXTENSIONS_EXTRA.
+#       --apache-modules FILE
+#                            File listing Apache modules to enable (a2enmod).
+#                            Passed as build arg APACHE_MODULES.
+#       --apt-packages FILE  File listing apt packages to install (system libraries,
+#                            tools, ...). Passed as build arg APT_PACKAGES.
+#   -L, --lists-dir DIR      Directory searched for the list files above when the
+#                            options are not given  (default: .)
 #   -s, --squash             Squash the newly built layers into a single layer
 #   -l, --log-dir DIR        Directory for build logs  (default: ./logs)
 #   -V, --verbose            Also stream build output to the terminal
@@ -28,25 +65,70 @@
 #   -h, --help               Show this help
 #
 # Examples:
-#   ./build-php-image -p 8.4 -v prod
+#   ./build-php-image                         # regular, dev
+#   ./build-php-image -b prod                 # regular, prod
+#   ./build-php-image -v alpine -b prod       # Dockerfile.alpine, prod
 #   ./build-php-image -a x86_64
 #   ./build-php-image -p 8.4 -a amd64,aarch64 --push
-#   ./build-php-image -v prod --squash
+#   ./build-php-image -a amd64,arm64,armv7,ppc64le,s390x
+#   ./build-php-image -b dev --php-extra my-extra.txt
+#   ./build-php-image -d 1.1.1.1,9.9.9.9 -N host
+#   ./build-php-image --php-required req.txt --php-optional opt.txt \
+#                     --apache-modules mods.txt --apt-packages apt.txt
+#   ./build-php-image -L ./config -v alpine -b prod
+#   ./build-php-image -b prod --squash
 #   ./build-php-image -l /tmp/build-logs --verbose
 #   ENGINE=podman ./build-php-image
 #
 # Logs:
-#   <log-dir>/<repo>_<php>-apache-<variant>-<arch>.log   build (+ push) of one arch
-#   <log-dir>/<repo>_<php>-apache-<variant>-manifest.log manifest create/add/push
+#   <log-dir>/<repo>_<image-tag>-<arch>.log     build (+ push) of one arch
+#   <log-dir>/<repo>_<image-tag>-manifest.log   manifest create/add/push
 #   Logs are overwritten on each run. Follow one live with: tail -f <logfile>
 #
+# Image tags (repo nmrony/php, PHP 8.4):
+#   variant     per-arch image                          manifest
+#   regular     nmrony/php:8.4-apache-arm64-dev         nmrony/php:8.4-apache-dev
+#   alpine      nmrony/php:8.4-apache-alpine-arm64-dev  nmrony/php:8.4-apache-alpine-dev
+#   (-b prod gives the same names ending in -prod)
+#
+# List files (PHP extensions / Apache modules / apt packages):
+#   Plain text; one or more names per line, separated by spaces or commas.
+#   '#' starts a comment (whole line or end of line); blank lines are ignored.
+#   Names may contain letters, digits and . _ + - only; apt package entries may
+#   also use : = ~ for arch / version pins (e.g. libssl-dev:arm64, curl=8.5.0-2).
+#   Example:
+#       # php-extensions-required.txt
+#       bcmath gd intl
+#       pdo_mysql, zip      # comma or space separated
+#   If no option is given, the script looks in --lists-dir (default ".") for the
+#   first file that exists, most specific first (V = variant: regular|alpine,
+#   E = build env: dev|prod):
+#       <name>.V.E.txt   <name>.V.txt   <name>.E.txt   <name>.txt
+#   where <name> is php-extensions-required, php-extensions-optional,
+#   php-extensions-extra, apache-modules or apt-packages. E.g. apt-packages.alpine.txt can hold apk
+#   package names for the alpine variant, apt-packages.dev.txt dev-only tools.
+#   A file that is found is authoritative: its contents (even if empty) replace
+#   the Dockerfile's own default for that ARG. When no file is found, the build
+#   arg is not passed and the Dockerfile default applies. A file named
+#   explicitly with an option must exist. The Dockerfile must declare
+#   ARG PHP_EXTENSIONS_REQUIRED / PHP_EXTENSIONS_OPTIONAL /
+#   PHP_EXTENSIONS_EXTRA / APACHE_MODULES / APT_PACKAGES.
+#
 # Notes:
+#   * Per-arch tags use the short arch name, e.g. nmrony/php:8.4-apache-armv7-dev.
+#   * For the alpine variant the APT_PACKAGES arg is just a package list: the
+#     Dockerfile.alpine should consume it with "apk add", not apt-get.
 #   * Cross-arch builds need QEMU emulation on the host, e.g.
 #       sudo apt install qemu-user-static
 #       docker run --privileged --rm tonistiigi/binfmt --install all   (Docker)
+#     The base image must also be published for the platform you request; not
+#     every PHP/Apache tag exists for every architecture.
 #   * With Docker, a manifest list can only be assembled from images that live
 #     in a registry, so the manifest step runs only together with --push.
 #     Podman can assemble the manifest locally.
+#   * --dns: "docker build" has no --dns option, so with Docker the flag is
+#     ignored (a warning is printed if you set it explicitly). To change DNS for
+#     Docker builds use "dns" in /etc/docker/daemon.json, or --network host.
 #   * --squash: Podman squashes the layers added by your Dockerfile (base image
 #     layers are kept). Docker's --squash is experimental, works only with the
 #     legacy builder (BuildKit is switched off automatically) and requires
@@ -57,12 +139,21 @@ set -euo pipefail
 # ---------- defaults ----------
 PHP_VERSION="8.4"
 NODE_VERSION="24"
-IMAGE_VARIANT="dev"
+IMAGE_VARIANT="regular"
 ARCH_INPUT="all"
 REPO="nmrony/php"
 ENGINE="${ENGINE:-}"
 IMAGE_VERSION=""
-BUILD_ENV="development"
+BUILD_ENV="dev"         # dev | prod
+DNS_INPUT=""            # empty = not set by the user -> default below
+DNS_DEFAULT="8.8.8.8"
+NETWORK=""
+PHP_REQ_OPT=""          # explicit list files (empty = auto-detect in LISTS_DIR)
+PHP_OPT_OPT=""
+APACHE_MOD_OPT=""
+APT_PKG_OPT=""
+PHP_EXTRA_OPT=""
+LISTS_DIR="."
 LOG_DIR="./logs"
 VERBOSE=false
 PROGRESS=true
@@ -72,17 +163,29 @@ SQUASH=false
 
 usage() { awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit "${1:-0}"; }
 
+# Fail with a clear message if an option that needs a value has none
+req() { [[ $# -ge 2 ]] || { echo "Option $1 requires a value" >&2; usage 1; }; }
+
 # ---------- argument parsing ----------
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -p|--php)           PHP_VERSION="$2";   shift 2 ;;
-    -n|--node)          NODE_VERSION="$2";  shift 2 ;;
-    -v|--variant)       IMAGE_VARIANT="$2"; shift 2 ;;
-    -a|--arch)          ARCH_INPUT="$2";    shift 2 ;;
-    -r|--repo)          REPO="$2";          shift 2 ;;
-    -e|--engine)        ENGINE="$2";        shift 2 ;;
-    -i|--image-version) IMAGE_VERSION="$2"; shift 2 ;;
-    -l|--log-dir)       LOG_DIR="$2";       shift 2 ;;
+    -p|--php)           req "$@"; PHP_VERSION="$2";   shift 2 ;;
+    -n|--node)          req "$@"; NODE_VERSION="$2";  shift 2 ;;
+    -v|--variant)       req "$@"; IMAGE_VARIANT="$2"; shift 2 ;;
+    -b|--build-env)     req "$@"; BUILD_ENV="$2";     shift 2 ;;
+    -a|--arch)          req "$@"; ARCH_INPUT="$2";    shift 2 ;;
+    -r|--repo)          req "$@"; REPO="$2";          shift 2 ;;
+    -e|--engine)        req "$@"; ENGINE="$2";        shift 2 ;;
+    -i|--image-version) req "$@"; IMAGE_VERSION="$2"; shift 2 ;;
+    -d|--dns)           req "$@"; DNS_INPUT="${DNS_INPUT:+${DNS_INPUT},}$2"; shift 2 ;;
+    -N|--network)       req "$@"; NETWORK="$2";       shift 2 ;;
+    --php-required)     req "$@"; PHP_REQ_OPT="$2";   shift 2 ;;
+    --php-optional)     req "$@"; PHP_OPT_OPT="$2";   shift 2 ;;
+    --apache-modules)   req "$@"; APACHE_MOD_OPT="$2"; shift 2 ;;
+    --apt-packages)     req "$@"; APT_PKG_OPT="$2";   shift 2 ;;
+    --php-extra)        req "$@"; PHP_EXTRA_OPT="$2"; shift 2 ;;
+    -L|--lists-dir)     req "$@"; LISTS_DIR="$2";     shift 2 ;;
+    -l|--log-dir)       req "$@"; LOG_DIR="$2";       shift 2 ;;
     -s|--squash)        SQUASH=true;        shift ;;
     -V|--verbose)       VERBOSE=true;       shift ;;
     --no-progress)      PROGRESS=false;     shift ;;
@@ -112,13 +215,84 @@ fi
 [[ "$ENGINE" == "docker" || "$ENGINE" == "podman" ]] || { echo "Unsupported engine: $ENGINE" >&2; exit 1; }
 
 # ---------- helpers ----------
+# Map any accepted spelling to a short canonical arch name (also used as tag suffix)
 normalize_arch() {
-  case "$(echo "$1" | tr '[:upper:]' '[:lower:]')" in
-    amd64|x86_64|x86-64|x64) echo "amd64" ;;
-    arm64|aarch64)           echo "arm64" ;;
+  local s
+  s="$(echo "$1" | tr '[:upper:]' '[:lower:]')"
+  s="${s#linux/}"            # accept full platform strings: linux/arm/v7
+  s="${s//[\/_-]/}"          # arm/v7 -> armv7, x86-64 -> x8664
+  case "$s" in
+    amd64|x8664|x64)                          echo "amd64" ;;
+    arm64|aarch64|arm64v8|armv8)              echo "arm64" ;;
+    arm|armv7|armv7l|armv7a|armhf|arm32v7|arm7) echo "armv7" ;;
+    armv6|armv6l|arm32v6|arm6)                echo "armv6" ;;
+    armv5|armv5l|armel|arm32v5|arm5)          echo "armv5" ;;
+    386|i386|i686|x86|ia32|x8632)             echo "386" ;;
+    ppc64le|ppc64el|powerpc64le)              echo "ppc64le" ;;
+    s390x)                                    echo "s390x" ;;
+    riscv64|riscv)                            echo "riscv64" ;;
+    mips64le|mips64el)                        echo "mips64le" ;;
+    loong64|loongarch64)                      echo "loong64" ;;
     *) echo "Unsupported architecture: $1" >&2; return 1 ;;
   esac
 }
+
+# Canonical arch name -> container platform string
+platform_for() {
+  case "$1" in
+    amd64)    echo "linux/amd64" ;;
+    arm64)    echo "linux/arm64" ;;
+    armv7)    echo "linux/arm/v7" ;;
+    armv6)    echo "linux/arm/v6" ;;
+    armv5)    echo "linux/arm/v5" ;;
+    386)      echo "linux/386" ;;
+    ppc64le)  echo "linux/ppc64le" ;;
+    s390x)    echo "linux/s390x" ;;
+    riscv64)  echo "linux/riscv64" ;;
+    mips64le) echo "linux/mips64le" ;;
+    loong64)  echo "linux/loong64" ;;
+    *) echo "Unknown architecture key: $1" >&2; return 1 ;;
+  esac
+}
+
+# find_list_file EXPLICIT BASENAME -> prints the file to use (nothing if none).
+# An explicit path must exist; otherwise the first of these that exists:
+#   <base>.<variant>.<env>.txt  <base>.<variant>.txt  <base>.<env>.txt  <base>.txt
+find_list_file() {
+  local explicit="$1" base="$2" f
+  if [[ -n "$explicit" ]]; then
+    [[ -f "$explicit" ]] || { echo "List file not found: $explicit" >&2; return 1; }
+    printf '%s' "$explicit"
+    return 0
+  fi
+  for f in "${LISTS_DIR}/${base}.${IMAGE_VARIANT}.${ENV_SHORT}.txt" \
+           "${LISTS_DIR}/${base}.${IMAGE_VARIANT}.txt" \
+           "${LISTS_DIR}/${base}.${ENV_SHORT}.txt" \
+           "${LISTS_DIR}/${base}.txt"; do
+    if [[ -f "$f" ]]; then printf '%s' "$f"; return 0; fi
+  done
+  return 0
+}
+
+# read_list FILE [REGEX] -> prints a space-separated, de-duplicated, validated list.
+# Strips '#' comments and blank lines; splits on whitespace and commas.
+LIST_PATTERN='^[A-Za-z0-9_][A-Za-z0-9_.+@-]*$'       # extensions (ext@ver ok) / modules
+APT_PATTERN='^[A-Za-z0-9][A-Za-z0-9_.+:=~-]*$'       # apt: allows :arch and =version
+
+# parse_list LABEL [REGEX] < text -> space-separated, de-duplicated, validated
+parse_list() {
+  local label="$1" pattern="${2:-$LIST_PATTERN}" tok out=""
+  while IFS= read -r tok; do
+    if [[ ! "$tok" =~ $pattern ]]; then
+      echo "Invalid entry '${tok}' in ${label} (does not match ${pattern})" >&2
+      return 1
+    fi
+    [[ " ${out} " == *" ${tok} "* ]] || out+="${out:+ }${tok}"
+  done < <(sed 's/#.*//' | tr -d '\r' | tr ',[:space:]' '\n' | sed '/^$/d')
+  printf '%s' "$out"
+}
+
+read_list() { parse_list "$1" "${2:-}" < "$1"; }
 
 fmt_duration() {
   local s=$1
@@ -236,20 +410,63 @@ step() {
   fi
 }
 
-# Resolve requested platforms into a de-duplicated list
+# ---------- resolve requested platforms (de-duplicated) ----------
 ARCHES=()
 if [[ "$ARCH_INPUT" == "all" ]]; then
   ARCHES=(amd64 arm64)
 else
   IFS=',' read -ra RAW <<< "$ARCH_INPUT"
   for a in "${RAW[@]}"; do
-    n="$(normalize_arch "${a// /}")"
+    a="${a// /}"
+    [[ -n "$a" ]] || continue
+    n="$(normalize_arch "$a")"
     [[ " ${ARCHES[*]-} " == *" $n "* ]] || ARCHES+=("$n")
   done
 fi
+(( ${#ARCHES[@]} > 0 )) || { echo "No architectures selected" >&2; exit 1; }
 
-DOCKERFILE="Dockerfile.${IMAGE_VARIANT}"
-BASE_TAG="${PHP_VERSION}-apache-${IMAGE_VARIANT}"
+# ---------- resolve DNS ----------
+DNS_EXPLICIT=false
+[[ -z "$DNS_INPUT" ]] || DNS_EXPLICIT=true
+[[ -n "$DNS_INPUT" ]] || DNS_INPUT="$DNS_DEFAULT"
+
+DNS_SERVERS=()
+if [[ "$(echo "$DNS_INPUT" | tr '[:upper:]' '[:lower:]')" != "none" ]]; then
+  IFS=',' read -ra _dns <<< "$DNS_INPUT"
+  for d in "${_dns[@]}"; do
+    d="${d// /}"
+    if [[ -n "$d" ]]; then DNS_SERVERS+=("$d"); fi
+  done
+fi
+
+# "docker build" has no --dns flag; only pass it to Podman
+if [[ "$ENGINE" == "docker" && ${#DNS_SERVERS[@]} -gt 0 ]]; then
+  if [[ "$DNS_EXPLICIT" == true ]]; then
+    echo "WARNING: 'docker build' does not support --dns; ignoring --dns ${DNS_INPUT}." >&2
+    echo "         Set \"dns\" in /etc/docker/daemon.json or use --network host instead." >&2
+  fi
+  DNS_SERVERS=()
+fi
+
+# Build environment: dev|prod decides the tag suffix and the BUILD_ENV build arg
+case "$(echo "$BUILD_ENV" | tr '[:upper:]' '[:lower:]')" in
+  dev|development)  ENV_SHORT="dev";  BUILD_ENV="development" ;;
+  prod|production)  ENV_SHORT="prod"; BUILD_ENV="production" ;;
+  *) echo "Unsupported build env: ${BUILD_ENV} (use dev or prod)" >&2; exit 1 ;;
+esac
+
+# Variant: "regular" -> ./Dockerfile (no variant in the tag); anything else
+# (e.g. alpine) -> ./Dockerfile.<variant> (variant is part of the tag)
+IMAGE_VARIANT="$(echo "$IMAGE_VARIANT" | tr '[:upper:]' '[:lower:]')"
+[[ "$IMAGE_VARIANT" =~ ^[a-z0-9][a-z0-9_.-]*$ ]] || { echo "Invalid variant: ${IMAGE_VARIANT}" >&2; exit 1; }
+if [[ "$IMAGE_VARIANT" == "regular" ]]; then
+  DOCKERFILE="Dockerfile"
+  TAG_BASE="${PHP_VERSION}-apache"
+else
+  DOCKERFILE="Dockerfile.${IMAGE_VARIANT}"
+  TAG_BASE="${PHP_VERSION}-apache-${IMAGE_VARIANT}"
+fi
+BASE_TAG="${TAG_BASE}-${ENV_SHORT}"          # e.g. 8.4-apache-alpine-dev
 MANIFEST="${REPO}:${BASE_TAG}"
 LOG_PREFIX="${LOG_DIR}/${REPO//[\/:]/_}_${BASE_TAG}"
 MANIFEST_LOG="${LOG_PREFIX}-manifest.log"
@@ -257,15 +474,9 @@ MANIFEST_LOG="${LOG_PREFIX}-manifest.log"
 [[ -f "$DOCKERFILE" ]] || { echo "Dockerfile not found: $DOCKERFILE" >&2; exit 1; }
 mkdir -p "$LOG_DIR"
 
-if [ "$IMAGE_VARIANT" = "dev" ]; then
-    BUILD_ENV="development"
-else
-    BUILD_ENV="production"
-fi
 # Build metadata (computed once so every arch gets identical values)
 IMAGE_VERSION="${IMAGE_VERSION:-$BASE_TAG}"
 IMAGE_BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-BUILD_ENV=${BUILD_ENV}
 BUILD_ARGS=(
   --build-arg "PHP_VERSION=${PHP_VERSION}"
   --build-arg "NODE_VERSION=${NODE_VERSION}"
@@ -273,6 +484,49 @@ BUILD_ARGS=(
   --build-arg "BUILD_ENV=${BUILD_ENV}"
   --build-arg "IMAGE_BUILD_DATE=${IMAGE_BUILD_DATE}"
 )
+
+# PHP extension / Apache module lists from text files. An arg is only passed
+# when a file was found, so the Dockerfile's own ARG default applies otherwise.
+PHP_REQ_FILE="$(find_list_file "$PHP_REQ_OPT"    php-extensions-required)"
+PHP_OPT_FILE="$(find_list_file "$PHP_OPT_OPT"    php-extensions-optional)"
+PHP_EXTRA_FILE="$(find_list_file "$PHP_EXTRA_OPT"  php-extensions-extra)"
+APACHE_FILE="$(find_list_file  "$APACHE_MOD_OPT" apache-modules)"
+APT_FILE="$(find_list_file     "$APT_PKG_OPT"    apt-packages)"
+PHP_REQ_LIST="" PHP_OPT_LIST="" APACHE_LIST="" APT_LIST="" PHP_EXTRA_LIST=""
+if [[ -n "$PHP_REQ_FILE" ]]; then
+  PHP_REQ_LIST="$(read_list "$PHP_REQ_FILE")"
+  BUILD_ARGS+=(--build-arg "PHP_EXTENSIONS_REQUIRED=${PHP_REQ_LIST}")
+fi
+if [[ -n "$PHP_OPT_FILE" ]]; then
+  PHP_OPT_LIST="$(read_list "$PHP_OPT_FILE")"
+  BUILD_ARGS+=(--build-arg "PHP_EXTENSIONS_OPTIONAL=${PHP_OPT_LIST}")
+fi
+if [[ -n "$APACHE_FILE" ]]; then
+  APACHE_LIST="$(read_list "$APACHE_FILE")"
+  BUILD_ARGS+=(--build-arg "APACHE_MODULES=${APACHE_LIST}")
+fi
+if [[ -n "$PHP_EXTRA_FILE" ]]; then
+  PHP_EXTRA_LIST="$(read_list "$PHP_EXTRA_FILE")"
+  BUILD_ARGS+=(--build-arg "PHP_EXTENSIONS_EXTRA=${PHP_EXTRA_LIST}")
+fi
+if [[ -n "$APT_FILE" ]]; then
+  APT_LIST="$(read_list "$APT_FILE" "$APT_PATTERN")"
+  BUILD_ARGS+=(--build-arg "APT_PACKAGES=${APT_LIST}")
+fi
+
+# Extras that are already required are redundant
+for e in $PHP_EXTRA_LIST; do
+  if [[ " ${PHP_REQ_LIST} " == *" ${e} "* ]]; then
+    echo "WARNING: '${e}' is in both the required and extra lists; it is installed once as required." >&2
+  fi
+done
+
+# An extension listed as both required and optional is just required
+for e in $PHP_OPT_LIST; do
+  if [[ " ${PHP_REQ_LIST} " == *" ${e} "* ]]; then
+    echo "WARNING: '${e}' is in both the required and optional lists; treating it as required." >&2
+  fi
+done
 
 # Docker's --squash is not supported by BuildKit
 DOCKER_BUILDKIT_VALUE=1
@@ -282,9 +536,25 @@ if [[ "$SQUASH" == true && "$ENGINE" == "docker" ]]; then
   echo "         needs \"experimental\": true in the Docker daemon config." >&2
 fi
 
+DNS_DISPLAY="engine default"
+if (( ${#DNS_SERVERS[@]} > 0 )); then DNS_DISPLAY="${DNS_SERVERS[*]}"; fi
+
 echo "==> Engine:    ${ENGINE}"
-echo "==> Image:     PHP ${PHP_VERSION} | Node ${NODE_VERSION} | variant '${IMAGE_VARIANT}' | squash: ${SQUASH}"
-echo "==> Metadata:  IMAGE_VERSION=${IMAGE_VERSION} | Environment=${BUILD_ENV} | IMAGE_BUILD_DATE=${IMAGE_BUILD_DATE}"
+echo "==> Image:     PHP ${PHP_VERSION} | Node ${NODE_VERSION} | variant '${IMAGE_VARIANT}' (${DOCKERFILE}) | env '${ENV_SHORT}' | squash: ${SQUASH}"
+echo "==> Metadata:  IMAGE_VERSION=${IMAGE_VERSION} | BUILD_ENV=${BUILD_ENV} | IMAGE_BUILD_DATE=${IMAGE_BUILD_DATE}"
+echo "==> Network:   ${NETWORK:-engine default} | DNS: ${DNS_DISPLAY}"
+show_list() {  # label file list
+  if [[ -n "$2" ]]; then
+    echo "==> $1 ($2): ${3:-<empty>}"
+  else
+    echo "==> $1: <Dockerfile default>"
+  fi
+}
+show_list "PHP required " "$PHP_REQ_FILE" "$PHP_REQ_LIST"
+show_list "PHP optional " "$PHP_OPT_FILE" "$PHP_OPT_LIST"
+show_list "PHP extra    " "$PHP_EXTRA_FILE" "$PHP_EXTRA_LIST"
+show_list "Apache mods  " "$APACHE_FILE"  "$APACHE_LIST"
+show_list "apt packages " "$APT_FILE"     "$APT_LIST"
 echo "==> Platforms: ${ARCHES[*]}"
 echo "==> Logs:      ${LOG_DIR}/"
 
@@ -295,7 +565,8 @@ total=${#ARCHES[@]}
 i=0
 for arch in "${ARCHES[@]}"; do
   i=$((i + 1))
-  tag="${REPO}:${BASE_TAG}-${arch}"
+  platform="$(platform_for "$arch")"
+  tag="${REPO}:${TAG_BASE}-${arch}-${ENV_SHORT}"
   log="${LOG_PREFIX}-${arch}.log"
   : > "$log"
 
@@ -304,12 +575,14 @@ for arch in "${ARCHES[@]}"; do
   else
     cmd=(podman image build)
   fi
-  cmd+=(--platform "linux/${arch}")
+  for d in ${DNS_SERVERS[@]+"${DNS_SERVERS[@]}"}; do cmd+=(--dns "$d"); done
+  if [[ -n "$NETWORK" ]]; then cmd+=(--network "$NETWORK"); fi
+  cmd+=(--platform "$platform")
   if [[ "$SQUASH" == true ]]; then cmd+=(--squash); fi
   cmd+=("${BUILD_ARGS[@]}" -t "${tag}" --file "${DOCKERFILE}" .)
 
   echo
-  echo "==> [${i}/${total}] linux/${arch} -> ${tag}"
+  echo "==> [${i}/${total}] ${platform} -> ${tag}"
   echo "    log: ${log}"
   step "build" "$log" "${cmd[@]}"
 
