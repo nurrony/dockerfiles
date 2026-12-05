@@ -125,6 +125,20 @@ docker run -d --name app -p 8080:8080 -p 8443:8443 \
 If only one of certificate/key is supplied, startup fails with *"Incomplete SSL configuration"*;
 if neither is present, Apache starts with HTTP only.
 
+### Running with Compose file
+
+```yaml
+services:
+  app:
+    image: nmrony/php:8.4-apache-dev
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+      - "8443:8443"
+    volumes:
+      - ./webroot:/var/www/html:rw
+```
+
 ### Runtime environment variables
 
 | Variable | Default | Purpose |
@@ -149,9 +163,6 @@ and exports `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `GIT_SSL_CA
 | `/etc/supervisor/conf.d/custom/*.conf` | Extra supervisor programs (queue workers, schedulers, …). |
 | `/etc/apache2/ssl/` | TLS certificate and key. |
 | `/var/www/html` | Your application. |
-
-`/etc/apache2/runtime-conf/http-vhost.conf` and `ssl-vhost.conf` are regenerated on every start —
-do not edit them.
 
 > **File ownership:** `www-data` is UID **33** on the Debian image and UID **82** on Alpine.
 > Bind-mounted files must be readable by that UID.
