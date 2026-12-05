@@ -1,1 +1,5 @@
 # imagick
+xdebug
+ldap
+redis
+sockets
