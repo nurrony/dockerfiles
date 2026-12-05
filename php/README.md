@@ -1,4 +1,4 @@
-# PHP-FPM + Apache images (Debian & Alpine)
+# PHP-FPM + Apache images (Debian & Alpine) for Modern PHP Application and Frameworks
 
 Multi-stage, multi-architecture container images that run **PHP-FPM behind Apache**
 (`mod_proxy_fcgi`) under **supervisord**, as a **non-root** user. Two variants are built
