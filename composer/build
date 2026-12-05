@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+IMAGE="nmrony/composer"
+COMPOSER_VERSION="2"
+PHP_VERSION="8.5"
+ARCHS=("arm64" "amd64")
+
+BASE_TAG="${COMPOSER_VERSION}-php${PHP_VERSION}"
+MANIFEST="localhost/${IMAGE}:${BASE_TAG}"
+
+rm -rf logs/ && mkdir -p logs/
+
+# Remove any existing local manifest so creation succeeds on re-runs
+podman manifest rm "$MANIFEST" >/dev/null 2>&1 || true
+podman manifest create "$MANIFEST" > logs/manifest.log 2>&1
+
+for ARCH in "${ARCHS[@]}"; do
+  printf '=> Building %s image... ' "$ARCH"
+  ARCH_IMAGE="localhost/${IMAGE}:${BASE_TAG}-${ARCH}"
+
+  podman image build \
+    --platform "linux/${ARCH}" \
+    --build-arg COMPOSER_VERSION="$COMPOSER_VERSION" \
+    --build-arg PHP_VERSION="$PHP_VERSION" \
+    --tag "$ARCH_IMAGE" . > "logs/composer_${ARCH}.log" 2>&1
+  echo '[ok]'
+
+  printf '=> Adding %s image to manifest... ' "$ARCH"
+  podman manifest add "$MANIFEST" "$ARCH_IMAGE" >> logs/manifest.log 2>&1
+  echo '[ok]'
+done
+
+read -r -p '=> Push to registry? (y/N) ' push
+
+case "${push:-n}" in
+  [Nn]|[Nn][Oo])
+    echo '=> Skipping manifest push... [ok]'
+    ;;
+  *)
+    for TAG in "$BASE_TAG" "latest-php${PHP_VERSION}"; do
+      printf '==> Pushing %s:%s... ' "$IMAGE" "$TAG"
+      podman manifest push --all "$MANIFEST" "docker://docker.io/${IMAGE}:${TAG}" >> logs/manifest.log 2>&1
+      echo '[ok]'
+    done
+    ;;
+esac
