@@ -11,7 +11,7 @@ ARG \
 # ============================================================
 FROM ${EXT_INSTALLER_IMAGE} AS ext-installer
 
-FROM composer:${COMPOSER_VERSION} AS composer
+FROM composer:${COMPOSER_VERSION} AS composer-installer
 
 FROM php:${PHP_VERSION}-cli-alpine as php-ext-build
 
@@ -89,7 +89,7 @@ RUN set -eux; \
   && chmod -R 0777 /opt/app /tmp/composer
 
 # Copy Composer binary from the official image
-COPY --from=composer:latest /usr/bin/composer /usr/bin/composer
+COPY --from=composer-installer /usr/bin/composer /usr/bin/composer
 
 WORKDIR /opt/app
 
