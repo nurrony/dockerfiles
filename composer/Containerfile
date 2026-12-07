@@ -98,4 +98,4 @@ LABEL maintainer="Nur Rony <pro.nmrony@gmail.com>" \
   org.opencontainers.image.description="Composer ${COMPOSER_VERSION} with PHP${PHP_VERSION} for alpine"
 
 ENTRYPOINT ["composer"]
-CMD ["install", "--no-dev", "--no-interaction", "--prefer-dist", "--optimize-autoloader"]
+CMD ["--version"]
