@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+read -p 'PHP VERSION [8.5]: ' PHP_VERSION
+read -p 'COMPOSER VERSION [2.x.x]: ' COMPOSER_VERSION
+
 IMAGE="nmrony/composer"
-COMPOSER_VERSION="2"
-PHP_VERSION="8.5"
+COMPOSER_VERSION="${COMPOSER_VERSION:-2}"
+PHP_VERSION="${PHP_VERSION:-8.5}"
 ARCHS=("arm64" "amd64")
 
 BASE_TAG="${COMPOSER_VERSION}-php${PHP_VERSION}"
@@ -19,7 +22,7 @@ for ARCH in "${ARCHS[@]}"; do
   printf '=> Building %s image... ' "$ARCH"
   ARCH_IMAGE="localhost/${IMAGE}:${BASE_TAG}-${ARCH}"
 
-  podman image build \
+  podman image build --squash-all \
     --platform "linux/${ARCH}" \
     --build-arg COMPOSER_VERSION="$COMPOSER_VERSION" \
     --build-arg PHP_VERSION="$PHP_VERSION" \
