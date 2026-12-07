@@ -1,8 +1,8 @@
-## Composer for Modern PHP Framewokrs
+# Composer for Modern PHP Applications and Framewokrs
 
 This repository contains Dockerfiles to build a variety of [Composer](https://getcomposer.org/) images for various PHP frameworks.
 
-### PHP Extensions
+## PHP Extensions
 
 The images include the following PHP extensions:
 
@@ -24,12 +24,12 @@ The images include the following PHP extensions:
 - pcntl
 - fileinfo
 
-### Usage
+## Usage
 
 To build the images, run `./build` in this directory.
 
 ```bash
-$ ./build
+$ ./build --help
 ```
 
 The images will be built and pushed to the Docker Hub registry. 
