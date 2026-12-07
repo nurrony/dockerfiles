@@ -1,50 +1,326 @@
 #!/usr/bin/env bash
-set -euo pipefail
-
-read -p 'PHP VERSION [8.5]: ' PHP_VERSION
-read -p 'COMPOSER VERSION [2.x.x]: ' COMPOSER_VERSION
+set -Eeuo pipefail
 
 IMAGE="nmrony/composer"
-COMPOSER_VERSION="${COMPOSER_VERSION:-2}"
-PHP_VERSION="${PHP_VERSION:-8.5}"
+REGISTRY="docker.io"
 ARCHS=("arm64" "amd64")
 
-BASE_TAG="${COMPOSER_VERSION}-php${PHP_VERSION}"
-MANIFEST="localhost/${IMAGE}:${BASE_TAG}"
+PHP_VERSION="${PHP_VERSION:-}"
+COMPOSER_VERSION="${COMPOSER_VERSION:-}"
 
-rm -rf logs/ && mkdir -p logs/
+PUSH=""
+SQUASH="no"
+ENGINE="${CONTAINER_ENGINE:-}"
 
-# Remove any existing local manifest so creation succeeds on re-runs
-podman manifest rm "$MANIFEST" >/dev/null 2>&1 || true
-podman manifest create "$MANIFEST" > logs/manifest.log 2>&1
+usage() {
+  cat <<EOF
+Usage: ${0##*/} [OPTIONS]
 
-for ARCH in "${ARCHS[@]}"; do
-  printf '=> Building %s image... ' "$ARCH"
-  ARCH_IMAGE="localhost/${IMAGE}:${BASE_TAG}-${ARCH}"
+Options:
+  -p, --php VERSION         PHP version (default: 8.5)
+  -c, --composer VERSION    Composer version (default: 2)
 
-  podman image build --squash-all \
-    --platform "linux/${ARCH}" \
-    --build-arg COMPOSER_VERSION="$COMPOSER_VERSION" \
-    --build-arg PHP_VERSION="$PHP_VERSION" \
-    --tag "$ARCH_IMAGE" . > "logs/composer_${ARCH}.log" 2>&1
-  echo '[ok]'
+      --push                Push images to registry
+      --no-push             Build only (default)
+  -y                         Alias for --push
+  -n                         Alias for --no-push
 
-  printf '=> Adding %s image to manifest... ' "$ARCH"
-  podman manifest add "$MANIFEST" "$ARCH_IMAGE" >> logs/manifest.log 2>&1
-  echo '[ok]'
+      --squash-all          Squash all image layers
+      --no-squash           Disable layer squashing (default)
+
+      --engine ENGINE       docker or podman (auto-detected by default)
+
+  -h, --help                Show this help
+
+Environment:
+  PHP_VERSION
+  COMPOSER_VERSION
+  CONTAINER_ENGINE         Override engine selection
+
+Examples:
+  ${0##*/} -p 8.5 -c 2 --push --squash-all
+  ${0##*/} --php 8.4 --composer 2 --no-push
+  ${0##*/} --engine podman --push
+EOF
+}
+
+# ---------------------------------------------------------------------------
+# Argument parsing
+# ---------------------------------------------------------------------------
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -p|--php)
+      PHP_VERSION="${2:?Missing PHP version}"
+      shift 2
+      ;;
+    -c|--composer)
+      COMPOSER_VERSION="${2:?Missing Composer version}"
+      shift 2
+      ;;
+    -y|--push)
+      PUSH="yes"
+      shift
+      ;;
+    -n|--no-push)
+      PUSH="no"
+      shift
+      ;;
+    --squash-all)
+      SQUASH="yes"
+      shift
+      ;;
+    --no-squash)
+      SQUASH="no"
+      shift
+      ;;
+    --engine)
+      ENGINE="${2:?Missing container engine}"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "error: unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
 done
 
-read -r -p '=> Push to registry? (y/N) ' push
+# ---------------------------------------------------------------------------
+# Interactive defaults
+# ---------------------------------------------------------------------------
 
-case "${push:-n}" in
-  [Nn]|[Nn][Oo])
-    echo '=> Skipping manifest push... [ok]'
+if [[ -t 0 ]]; then
+  if [[ -z "$PHP_VERSION" ]]; then
+    read -r -p 'PHP version [8.5]: ' PHP_VERSION
+  fi
+
+  if [[ -z "$COMPOSER_VERSION" ]]; then
+    read -r -p 'Composer version [2]: ' COMPOSER_VERSION
+  fi
+fi
+
+PHP_VERSION="${PHP_VERSION:-8.5}"
+COMPOSER_VERSION="${COMPOSER_VERSION:-2}"
+
+# ---------------------------------------------------------------------------
+# Container engine detection
+# ---------------------------------------------------------------------------
+
+if [[ -z "$ENGINE" ]]; then
+  if command -v docker >/dev/null 2>&1; then
+    ENGINE="docker"
+  elif command -v podman >/dev/null 2>&1; then
+    ENGINE="podman"
+  else
+    echo "error: neither docker nor podman is installed" >&2
+    exit 1
+  fi
+fi
+
+case "$ENGINE" in
+  docker|podman)
+    command -v "$ENGINE" >/dev/null 2>&1 || {
+      echo "error: $ENGINE executable not found" >&2
+      exit 1
+    }
     ;;
   *)
-    for TAG in "$BASE_TAG" "latest-php${PHP_VERSION}"; do
-      printf '==> Pushing %s:%s... ' "$IMAGE" "$TAG"
-      podman manifest push --all "$MANIFEST" "docker://docker.io/${IMAGE}:${TAG}" >> logs/manifest.log 2>&1
-      echo '[ok]'
-    done
+    echo "error: unsupported container engine: $ENGINE" >&2
+    exit 2
     ;;
 esac
+
+CONTAINER="$ENGINE"
+
+echo "=> Container engine: $CONTAINER"
+
+# ---------------------------------------------------------------------------
+# Preflight checks
+# ---------------------------------------------------------------------------
+
+[[ -f Containerfile || -f Dockerfile ]] || {
+  echo 'error: no Containerfile/Dockerfile in current directory' >&2
+  exit 1
+}
+
+version_re='^[0-9]+(\.[0-9]+){0,2}$'
+
+[[ "$PHP_VERSION" =~ $version_re ]] || {
+  echo "error: invalid PHP version: $PHP_VERSION" >&2
+  exit 2
+}
+
+[[ "$COMPOSER_VERSION" =~ $version_re ]] || {
+  echo "error: invalid Composer version: $COMPOSER_VERSION" >&2
+  exit 2
+}
+
+BASE_TAG="${COMPOSER_VERSION}-php${PHP_VERSION}"
+
+MANIFEST="localhost/${IMAGE}:${BASE_TAG}"
+
+LOG_DIR="logs/${BASE_TAG}"
+CURRENT_LOG=""
+
+# ---------------------------------------------------------------------------
+# Error handling
+# ---------------------------------------------------------------------------
+
+on_error() {
+  local code=$?
+
+  echo '[failed]' >&2
+
+  if [[ -n "$CURRENT_LOG" && -f "$CURRENT_LOG" ]]; then
+    echo "--- last 30 lines of ${CURRENT_LOG} ---" >&2
+    tail -n 30 "$CURRENT_LOG" >&2
+  fi
+
+  exit "$code"
+}
+
+trap on_error ERR
+
+# ---------------------------------------------------------------------------
+# Logging helper
+# ---------------------------------------------------------------------------
+
+step() {
+  local msg="$1"
+  local log="$2"
+
+  shift 2
+
+  CURRENT_LOG="$log"
+
+  printf '=> %s... ' "$msg"
+
+  "$@" >>"$log" 2>&1
+
+  echo '[ok]'
+}
+
+# ---------------------------------------------------------------------------
+# Engine-specific build arguments
+# ---------------------------------------------------------------------------
+
+BUILD_OPTS=()
+
+if [[ "$SQUASH" == "yes" ]]; then
+  case "$ENGINE" in
+    podman)
+      BUILD_OPTS+=(--squash-all)
+      ;;
+    docker)
+      BUILD_OPTS+=(--squash)
+      ;;
+  esac
+fi
+
+# ---------------------------------------------------------------------------
+# Prepare build
+# ---------------------------------------------------------------------------
+
+rm -rf "$LOG_DIR"
+mkdir -p "$LOG_DIR"
+
+# Remove previous manifest
+"$CONTAINER" manifest rm "$MANIFEST" >/dev/null 2>&1 || true
+
+step "Creating manifest ${MANIFEST}" "$LOG_DIR/manifest.log" \
+  "$CONTAINER" manifest create "$MANIFEST"
+
+# ---------------------------------------------------------------------------
+# Multi-architecture builds
+# ---------------------------------------------------------------------------
+
+for ARCH in "${ARCHS[@]}"; do
+
+  ARCH_IMAGE="localhost/${IMAGE}:${BASE_TAG}-${ARCH}"
+
+  step "Building ${ARCH} image" "$LOG_DIR/build_${ARCH}.log" \
+    "$CONTAINER" build \
+      --platform "linux/${ARCH}" \
+      "${BUILD_OPTS[@]}" \
+      --build-arg "COMPOSER_VERSION=${COMPOSER_VERSION}" \
+      --build-arg "PHP_VERSION=${PHP_VERSION}" \
+      --tag "$ARCH_IMAGE" \
+      .
+
+  step "Adding ${ARCH} image to manifest" "$LOG_DIR/manifest.log" \
+    "$CONTAINER" manifest add "$MANIFEST" "$ARCH_IMAGE"
+
+done
+
+# ---------------------------------------------------------------------------
+# Push decision
+# ---------------------------------------------------------------------------
+
+if [[ -z "$PUSH" ]]; then
+  if [[ -t 0 ]]; then
+    read -r -p '=> Push to registry? (y/N) ' answer
+
+    case "${answer:-n}" in
+      [Yy]|[Yy][Ee][Ss])
+        PUSH="yes"
+        ;;
+      *)
+        PUSH="no"
+        ;;
+    esac
+  else
+    PUSH="no"
+  fi
+fi
+
+if [[ "$PUSH" != "yes" ]]; then
+  echo '=> Skipping manifest push... [ok]'
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# Push multi-architecture manifests
+# ---------------------------------------------------------------------------
+
+for TAG in "$BASE_TAG" "latest-php${PHP_VERSION}"; do
+
+  REMOTE="docker://${REGISTRY}/${IMAGE}:${TAG}"
+
+  if [[ "$ENGINE" == "podman" ]]; then
+
+    step "Pushing ${IMAGE}:${TAG}" "$LOG_DIR/push.log" \
+      "$CONTAINER" manifest push \
+        --all \
+        "$MANIFEST" \
+        "$REMOTE"
+
+  else
+
+    step "Pushing ${IMAGE}:${TAG}" "$LOG_DIR/push.log" \
+      "$CONTAINER" manifest push \
+        "$MANIFEST" \
+        "${REMOTE#docker://}"
+
+  fi
+
+done
+
+echo
+echo "========================================"
+echo " Build completed successfully"
+echo "========================================"
+echo "Engine:       $ENGINE"
+echo "PHP:          $PHP_VERSION"
+echo "Composer:     $COMPOSER_VERSION"
+echo "Architectures: ${ARCHS[*]}"
+echo "Squash:       $SQUASH"
+echo "Pushed:       $PUSH"
+echo "Image:        ${REGISTRY}/${IMAGE}:${BASE_TAG}"
+echo "Image:        ${REGISTRY}/${IMAGE}:latest-php${PHP_VERSION}"
+echo "Logs:         $LOG_DIR"
+echo "========================================"
