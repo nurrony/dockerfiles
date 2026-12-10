@@ -8,7 +8,6 @@ The images include the following PHP extensions:
 
 - exif
 - curl
-- bz2
 - openssl
 - curl
 - intl
