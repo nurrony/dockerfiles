@@ -22,7 +22,6 @@ RUN \
   install-php-extensions \
     exif \
     curl \
-    bz2 \
     openssl \
     curl \
     intl \
