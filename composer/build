@@ -245,6 +245,8 @@ for ARCH in "${ARCHS[@]}"; do
 
   step "Building ${ARCH} image" "$LOG_DIR/build_${ARCH}.log" \
     "$CONTAINER" build \
+      --dns 8.8.8.8 \
+      --dns 1.1.1.1 \
       --platform "linux/${ARCH}" \
       "${BUILD_OPTS[@]}" \
       --build-arg "COMPOSER_VERSION=${COMPOSER_VERSION}" \
