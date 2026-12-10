@@ -6,7 +6,7 @@
 # progress and results.
 #
 # Usage:
-#   ./build-php-image [options]
+#   ./build [options]
 #
 # Options:
 #   -p, --php VERSION        PHP version            (default: 8.4)
